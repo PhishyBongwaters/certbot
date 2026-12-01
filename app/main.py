@@ -24,7 +24,11 @@ def create_app(settings: Settings | None = None, service: CertService | None = N
     settings = settings or load_settings()
     if service is None:
         # Fail fast on a misconfigured DNS provider (duckdns, no token).
-        dns = get_dns_provider(settings.dns_provider, settings.duckdns_token)
+        dns = get_dns_provider(
+            settings.dns_provider, settings.duckdns_token,
+            dzone_token=settings.dzone_token, dzone_zone=settings.dzone_zone,
+            dzone_api_base=settings.dzone_api_base,
+        )
         conn = connect(settings.db_file)
         acme = RealAcmeClient(settings.data_dir, settings.acme_email, settings.acme_staging_url, settings.acme_prod_url)
         service = CertService(settings, conn, acme, dns)

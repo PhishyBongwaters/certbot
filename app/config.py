@@ -60,6 +60,14 @@ class Settings:
     # never returned in any API response. Token provisioning is
     # out of scope for this service.
     duckdns_token: str = ""
+    # D-Zone (CIRA) credentials. Only read when DNS_PROVIDER=dzone.
+    # UNVERIFIED (2026-12-01): no public API reference exists; the
+    # endpoint shape in app/dns_dzone.py is assumed until corrected
+    # from the D-Zone portal docs. DZONE_API_BASE has no default on
+    # purpose -- the operator must set it from those docs.
+    dzone_token: str = ""
+    dzone_zone: str = ""
+    dzone_api_base: str = ""
     # API server.
     host: str = "127.0.0.1"
     port: int = 8443
@@ -112,6 +120,9 @@ def load_settings(env_file: str | None = None) -> Settings:
         max_sans_per_cert=_int("MAX_SANS_PER_CERT", 10),
         dns_provider=os.environ.get("DNS_PROVIDER", "manual").strip().lower(),
         duckdns_token=os.environ.get("DUCKDNS_TOKEN", ""),
+        dzone_token=os.environ.get("DZONE_API_TOKEN", ""),
+        dzone_zone=os.environ.get("DZONE_ZONE", ""),
+        dzone_api_base=os.environ.get("DZONE_API_BASE", ""),
         host=os.environ.get("HOST", "127.0.0.1"),
         port=_int("PORT", 8443),
         max_pulls_per_hour=_int("MAX_PULLS_PER_HOUR", 10),

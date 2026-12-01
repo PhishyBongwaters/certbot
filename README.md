@@ -246,6 +246,15 @@ manual. One TXT record per DuckDNS subdomain: a request with
 both `*.x.duckdns.org` and `x.duckdns.org` is rejected with
 422. Request the wildcard only.
 
+**D-Zone (CIRA) (`DNS_PROVIDER=dzone`) -- starting point, UNVERIFIED.**
+`app/dns_dzone.py` implements the same interface, but no public
+D-Zone API reference exists: the base URL, auth and record
+endpoints there are assumed until corrected from the D-Zone
+portal docs. Do not deploy it until `scripts/dzone-probe.py`
+passes against the real API. Unlike DuckDNS, D-Zone holds
+multiple TXT values on one name, so wildcard + bare in one
+cert is fine.
+
 Adding a provider means implementing `place` / `wait_for_txt`
 / `clear` behind `app/dns.py` and setting `DNS_PROVIDER` to
 its name -- no core code change.
@@ -290,8 +299,9 @@ to a domain, a DNS provider, or an email.
 | `RENEW_DAYS_BEFORE` | `30` | Renew when this many days are left. |
 | `DOMAIN_GATE_ENABLED` | `false` | Global domain allowlist. Off means per-key lists are the only restriction -- turn it on with a real suffix before production use. |
 | `DOMAIN_ALLOWED_SUFFIXES` | | Comma-separated suffixes for the gate, e.g. `.nbcc.ca`. |
-| `DNS_PROVIDER` | `manual` | `manual` or `duckdns`. |
+| `DNS_PROVIDER` | `manual` | `manual`, `duckdns`, or `dzone` (dzone is an unverified start -- see DNS modes). |
 | `DUCKDNS_TOKEN` | | DuckDNS token. Authorises every subdomain on that DuckDNS account. |
+| `DZONE_API_TOKEN` / `DZONE_ZONE` / `DZONE_API_BASE` | | D-Zone API token, zone (e.g. `nbcc.ca`), and API base URL from the portal docs. No default base URL -- it must be set explicitly. |
 | `HOST` / `PORT` | `127.0.0.1` / `8443` | Listen address inside the container. The API has no host port mapping -- nginx is the front door. |
 | `PROXY_BIND_IP` | `0.0.0.0` | Host IP nginx binds. |
 | `PROXY_PORT` | `8443` | Host port nginx listens on (443 on a plain deployment). |

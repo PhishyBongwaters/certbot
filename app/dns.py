@@ -157,12 +157,14 @@ class DuckDnsProvider(DnsProvider):
                 pass
 
 
-def get_dns_provider(name: str, duckdns_token: str = "", http_get=None) -> DnsProvider:
-    """Build the selected provider. DuckDNS code is only imported /
-    constructed when selected; manual is the default.
+def get_dns_provider(name: str, duckdns_token: str = "", http_get=None,
+                     dzone_token: str = "", dzone_zone: str = "",
+                     dzone_api_base: str = "", dzone_http_request=None) -> DnsProvider:
+    """Build the selected provider. DuckDNS/D-Zone code is only
+    imported / constructed when selected; manual is the default.
 
-    Fail fast when duckdns is selected without a token: do not
-    silently fall back to manual.
+    Fail fast when a provider is selected without its credentials:
+    do not silently fall back to manual.
     """
     name = (name or "manual").strip().lower()
     if name == "manual":
@@ -174,7 +176,14 @@ def get_dns_provider(name: str, duckdns_token: str = "", http_get=None) -> DnsPr
                 "Set DUCKDNS_TOKEN in .env (0600) or set DNS_PROVIDER=manual."
             )
         return DuckDnsProvider(duckdns_token, http_get=http_get)
-    raise ValueError(f"unknown DNS_PROVIDER: {name!r} (supported: manual, duckdns)")
+    if name == "dzone":
+        # Lazy import: dzone is unverified scaffolding (see
+        # app/dns_dzone.py); manual/duckdns never load it.
+        from .dns_dzone import DZoneProvider
+
+        return DZoneProvider(dzone_token, dzone_zone, dzone_api_base,
+                             http_request=dzone_http_request)
+    raise ValueError(f"unknown DNS_PROVIDER: {name!r} (supported: manual, duckdns, dzone)")
 
 
 def validate_domains_for_provider(domains: list[str], provider_name: str) -> str | None:
