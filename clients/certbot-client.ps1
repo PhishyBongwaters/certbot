@@ -85,7 +85,7 @@ function Invoke-Api {
 function Get-LocalThumbprint {
     $certPath = Join-Path $Dir 'cert.pem'
     if (-not (Test-Path $certPath)) { return '' }
-    $pem = (Get-Content $certPath -Raw) -replace '-----BEGIN CERTIFICATE-----' '' -replace '-----END CERTIFICATE-----' '' -replace '\s', ''
+    $pem = (Get-Content $certPath -Raw) -replace '-----BEGIN CERTIFICATE-----', '' -replace '-----END CERTIFICATE-----', '' -replace '\s', ''
     $bytes = [Convert]::FromBase64String($pem)
     $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
     return $cert.Thumbprint.ToLower()
