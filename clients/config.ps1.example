@@ -8,9 +8,9 @@ $env:CERT_NAME = 'phishy-net-prod'
 # $env:CERT_DIR = 'C:\certs\phishy-net-prod'
 # $env:RELOAD_CMD = 'Restart-Service nginx'
 
-# PFX import password, used only when the client runs with -Pfx.
-# Generate a random value (e.g. 32 characters) and keep it here, not on
-# the command line. One password per client; it protects the .pfx file
-# when it moves between machines, not against anyone on this machine
-# (they already have the API key and the PEM private key).
-# $env:CERTBOT_PFX_PASSWORD = 'change-me-to-something-random'
+# PFX: no password lives here. With -Pfx the API generates the
+# import password once per cert and the client saves it to
+# <name>.pfx-password next to the certs on the first pull.
+# If that file is lost, an admin resets it
+# (POST /v1/admin/certs/<name>/reset-pfx-password) and the next
+# pull provides the new password once.

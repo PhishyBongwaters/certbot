@@ -72,6 +72,10 @@ def create_app(settings: Settings | None = None, service: CertService | None = N
             return Response(status_code=304)
         return data
 
+    @app.get("/v1/certs/{name}/pfx")
+    def pull_pfx(name: str, request: Request, key: dict = Depends(_auth)):
+        return _svc().pull_pfx(key, name, _ip(request))
+
     @app.post("/v1/certs")
     def request_cert(body: dict, request: Request, key: dict = Depends(_auth)):
         status, data = _svc().request_cert(
@@ -134,6 +138,10 @@ def create_app(settings: Settings | None = None, service: CertService | None = N
     def rotate_key(name: str, request: Request, key: dict = Depends(_auth)):
         status, data = _svc().rotate_key(key, name, _ip(request))
         return JSONResponse(status_code=status, content=data)
+
+    @app.post("/v1/admin/certs/{name}/reset-pfx-password")
+    def reset_pfx_password(name: str, request: Request, key: dict = Depends(_auth)):
+        return _svc().reset_pfx_password(key, name, _ip(request))
 
     @app.get("/v1/admin/audit")
     def audit(limit: int = 100, since: str | None = None, key: dict = Depends(_auth)):

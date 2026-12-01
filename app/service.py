@@ -28,8 +28,10 @@ Security invariants (SPEC section 9), enforced here:
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
@@ -40,6 +42,7 @@ from .acme_client import AcmeClient, IssuedCert
 from .config import Settings
 from .crypto import (
     build_csr,
+    build_pfx,
     cert_info,
     days_remaining,
     generate_private_key,
@@ -541,6 +544,67 @@ class CertService:
             "certificate": cert["certificate_pem"], "chain": cert["chain_pem"],
             "fullchain": cert["fullchain_pem"], "private_key": cert["private_key_pem"],
         }
+
+    def pull_pfx(self, key: dict, name: str, source_ip: str | None) -> dict:
+        """Server-side PFX. The app converts the stored PEMs to
+        PKCS#12; the client never converts anything and never sets
+        the password. The import password is generated ONCE per
+        cert, stored in the DB (same trust level as the private key
+        already there), and provided ONCE -- the first PFX pull.
+        Later pulls return the same bundle with no password. If the
+        password is lost, an admin resets it (reset_pfx_password).
+        """
+        cert = self._get_cert_for_key(key, name)
+        if cert["status"] != "active":
+            raise ApiError(409, "cert_not_ready", f"cert is {cert['status']}, not active")
+        since = (_now() - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action='pfx_pulled' AND api_key_id=? AND cert_id=? AND at>=?",
+            (key["id"], cert["id"], since),
+        ).fetchone()[0]
+        if count >= self.settings.max_pulls_per_hour:
+            raise ApiError(429, "rate_limited", "too many pulls for this cert; use check first")
+        password = cert.get("pfx_password")
+        if not password:
+            password = secrets.token_urlsafe(24)
+            self.conn.execute(
+                "UPDATE certs SET pfx_password=?, updated_at=? WHERE id=?",
+                (password, utcnow_iso(), cert["id"]),
+            )
+        provide = not cert.get("pfx_password_provided_at")
+        if provide:
+            self.conn.execute(
+                "UPDATE certs SET pfx_password_provided_at=?, updated_at=? WHERE id=?",
+                (utcnow_iso(), utcnow_iso(), cert["id"]),
+            )
+        self.conn.commit()
+        pfx = build_pfx(cert["certificate_pem"], cert["private_key_pem"], cert.get("chain_pem"), password)
+        self._ensure_subscription(key, cert["id"], pulled=True)
+        # Never the password: only the thumbprint prefix, as in cert_pulled.
+        self._audit("pfx_pulled", key["id"], cert["id"], {"name": name, "thumbprint": (cert["thumbprint_sha256"] or "")[:16]}, source_ip)
+        return {
+            "name": name, "thumbprint_sha256": cert["thumbprint_sha256"], "not_after": cert["not_after"],
+            "pfx_base64": base64.b64encode(pfx).decode(),
+            "pfx_password": password if provide else None,
+        }
+
+    def reset_pfx_password(self, admin: dict, name: str, source_ip: str | None = None) -> dict:
+        """Admin-only recovery when a client lost its one-time
+        password. Generates a NEW password and clears the provided
+        flag, so the next PFX pull provides it once. The PFX itself
+        is rebuilt from the same key/cert on that pull.
+        """
+        if not admin["is_admin"]:
+            raise ApiError(403, "forbidden", "admin key required")
+        cert = self._get_cert_for_key(admin, name)
+        password = secrets.token_urlsafe(24)
+        self.conn.execute(
+            "UPDATE certs SET pfx_password=?, pfx_password_provided_at=NULL, updated_at=? WHERE id=?",
+            (password, utcnow_iso(), cert["id"]),
+        )
+        self.conn.commit()
+        self._audit("pfx_password_reset", admin["id"], cert["id"], {"name": name}, source_ip)
+        return {"name": name, "pfx_password": password}
 
     def _ensure_subscription(self, key: dict, cert_id: str, pulled: bool = False) -> None:
         now = utcnow_iso()

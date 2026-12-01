@@ -204,15 +204,17 @@ pull of a prod cert through the proxy, thumbprint verified.
 
 ### PFX export (Windows only)
 
-`pull -Pfx` and `renew -Pfx` also write `<name>.pfx` next to the
-PEM files, protected by `CERTBOT_PFX_PASSWORD` (set it in the
-environment or the config file; see
-`clients/config.ps1.example`). The password is required when
-`-Pfx` is given -- there is no empty-password default. Export
-needs PowerShell 7+ (.NET 5+) or OpenSSL on PATH; Windows
-PowerShell 5.1 without OpenSSL can't build a PFX from PEM files.
-Import the file with that password wherever the cert is used
-(IIS, the certificate store, another machine).
+`pull -Pfx` and `renew -Pfx` also pull `<name>.pfx`. The
+**server** converts the stored cert to PKCS#12 and generates the
+import password once per cert; the client never converts anything
+and never sets the password. On the first PFX pull the API returns
+the password and the client saves it to
+`<name>.pfx-password` next to the certs; later pulls return the
+bundle without the password. If that file is lost, an admin resets
+it (`POST /v1/admin/certs/<name>/reset-pfx-password`) and the next
+pull provides the new password once. Import the file with that
+password wherever the cert is used (IIS, the certificate store,
+another machine).
 
 ## Renewal
 

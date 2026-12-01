@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS certs (
     fullchain_pem TEXT,
     key_type TEXT NOT NULL DEFAULT 'ecdsa-p256',
     staging INTEGER NOT NULL DEFAULT 1,
+    pfx_password TEXT,
+    pfx_password_provided_at TEXT,
     acme_order_url TEXT,
     renew_after TEXT,
     last_renewal_attempt_at TEXT,
@@ -120,6 +122,12 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    # Migrations for DBs created before a column existed.
+    _cols = {r[1] for r in conn.execute("PRAGMA table_info(certs)")}
+    if "pfx_password" not in _cols:
+        conn.execute("ALTER TABLE certs ADD COLUMN pfx_password TEXT")
+    if "pfx_password_provided_at" not in _cols:
+        conn.execute("ALTER TABLE certs ADD COLUMN pfx_password_provided_at TEXT")
     conn.commit()
     # The DB holds private keys: 0600, always. WAL/-shm siblings
     # inherit the directory's permissions; the file itself is the

@@ -4,11 +4,13 @@ private key; clients never supply a CSR or a key (SPEC section 5).
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
 
@@ -84,3 +86,32 @@ def days_remaining(not_after: str | None, now: datetime | None = None) -> int | 
     except ValueError:
         return None
     return (end - now).days
+
+
+def build_pfx(cert_pem: str, key_pem: str, chain_pem: str | None, password: str) -> bytes:
+    """PKCS#12 bundle: leaf + key + chain, protected by `password`.
+
+    Built server-side from the DB-stored PEMs; the client never
+    converts anything. An empty chain (self-signed test certs) is
+    fine -- the bundle is just leaf + key then.
+    """
+    cert = x509.load_pem_x509_certificate(cert_pem.encode())
+    key = serialization.load_pem_private_key(key_pem.encode(), password=None)
+    chain = []
+    if chain_pem:
+        for m in re.finditer(
+            r"-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\r\n]+?)-----END CERTIFICATE-----", chain_pem
+        ):
+            block = f"-----BEGIN CERTIFICATE-----{m.group(1)}-----END CERTIFICATE-----"
+            chain.append(x509.load_pem_x509_certificate(block.encode()))
+    try:
+        cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    except IndexError:
+        cn = None
+    return pkcs12.serialize_key_and_certificates(
+        cn.encode() if cn else None,
+        key,
+        cert,
+        chain or None,
+        serialization.BestAvailableEncryption(password.encode()),
+    )

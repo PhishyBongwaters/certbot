@@ -9,9 +9,6 @@
 #   CERT_DIR           where cert.pem / chain.pem / fullchain.pem /
 #                      privkey.pem are written (default .\certs\<name>)
 #   RELOAD_CMD         run after a changed pull, e.g. "Restart-Service nginx"
-#   CERTBOT_PFX_PASSWORD  import password for -Pfx exports (below).
-#                      Generate a random one; keep it in the config, not
-#                      on the command line.
 #
 # Config file: $env:CERTBOT_CLIENT_CONF or
 #   $env:USERPROFILE\.config\certbot-client\config.ps1
@@ -21,17 +18,21 @@
 # Usage:
 #   .\certbot-client.ps1 check                  # is the local bundle current?
 #   .\certbot-client.ps1 pull                   # download current bundle if changed
-#   .\certbot-client.ps1 pull -Pfx             # also write <name>.pfx (see below)
+#   .\certbot-client.ps1 pull -Pfx             # also pull <name>.pfx (see below)
 #   .\certbot-client.ps1 renew                  # check, pull + reload if changed
-#   .\certbot-client.ps1 renew -Pfx            # renew, also (re)write the .pfx
+#   .\certbot-client.ps1 renew -Pfx            # renew, also (re)pull the .pfx
 #   .\certbot-client.ps1 request a.example.com  # new cert, then pull it
 #   .\certbot-client.ps1 request a.example.com -Prod
 #   .\certbot-client.ps1 status                 # server-side status for the cert
 #
-# -Pfx writes <name>.pfx next to the PEM files, protected by
-# CERTBOT_PFX_PASSWORD (required when -Pfx is given). Export needs
-# PowerShell 7+ (.NET 5+) or OpenSSL on PATH; Windows PowerShell 5.1
-# without OpenSSL can't build a PFX from PEM files.
+# -Pfx pulls a PKCS#12 bundle from the API: the SERVER converts the
+# cert to .pfx and generates the import password ONCE per cert. The
+# client never converts anything and never sets the password. On the
+# first PFX pull the API returns the password; the client saves it to
+# <name>.pfx-password next to the certs and prints it once. Later
+# pulls return the bundle without the password. If that file is lost,
+# an admin resets it (POST /v1/admin/certs/<name>/reset-pfx-password)
+# and the next pull provides the new password once.
 #
 # Renewal happens on the SERVER (auto, 30 days before expiry). A
 # client's "renew" is just check + pull: it picks up the new cert
@@ -74,7 +75,6 @@ if (-not $Key) {
 }
 
 $Headers = @{ Authorization = "Bearer $Key" }
-$PfxPassword = $env:CERTBOT_PFX_PASSWORD
 
 # -Pfx is a flag, not a domain: pull it out of $Args up front so the
 # request command's domain parsing never sees it.
@@ -124,11 +124,17 @@ function Invoke-Pull {
         $resp = Invoke-WebRequest -Uri $uri -Headers $Headers -UseBasicParsing
     } catch {
         if ($_.Exception.Response -and $_.Exception.Response.StatusCode -eq 304) {
-            Write-Host 'unchanged: local bundle is current'; return
+            Write-Host 'unchanged: local bundle is current'
+            if ($WantPfx -and -not (Test-Path (Join-Path $Dir "$Name.pfx"))) { Invoke-PfxPull }
+            return
         }
         throw
     }
-    if ($resp.StatusCode -eq 304) { Write-Host 'unchanged: local bundle is current'; return }
+    if ($resp.StatusCode -eq 304) {
+        Write-Host 'unchanged: local bundle is current'
+        if ($WantPfx -and -not (Test-Path (Join-Path $Dir "$Name.pfx"))) { Invoke-PfxPull }
+        return
+    }
     $d = $resp.Content | ConvertFrom-Json
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     foreach ($pair in @(('private_key','privkey.pem'),('certificate','cert.pem'),('chain','chain.pem'),('fullchain','fullchain.pem'))) {
@@ -137,42 +143,41 @@ function Invoke-Pull {
         Move-Item $tmp (Join-Path $Dir $pair[1]) -Force
     }
     Write-Host ("pulled {0} thumbprint {1} not_after {2}" -f $d.name, $d.thumbprint_sha256.Substring(0, 16), $d.not_after)
-    if ($WantPfx) { Export-Pfx }
+    if ($WantPfx) { Invoke-PfxPull }
     if ($Reload) { Write-Host "running reload: $Reload"; Invoke-Expression $Reload }
 }
 
-function Export-Pfx {
-    if (-not $PfxPassword) { throw 'CERTBOT_PFX_PASSWORD not set: required for -Pfx (put it in env or the config file, not on the command line)' }
-    $pfxPath  = Join-Path $Dir "$Name.pfx"
-    $certPath = Join-Path $Dir 'cert.pem'
-    $keyPath  = Join-Path $Dir 'privkey.pem'
-    $chainPath = Join-Path $Dir 'chain.pem'
+# PFX comes from the server, not from local conversion. The API
+# returns the bundle plus the import password ONLY the first time;
+# the client saves that password next to the certs so the import
+# step can read it. Later pulls return the bundle with no password
+# and leave the saved file alone.
+function Invoke-PfxPull {
+    $d = Invoke-Api GET "/v1/certs/$Name/pfx"
+    $pfxPath = Join-Path $Dir "$Name.pfx"
     $tmp = "$pfxPath.tmp"
-    $dotnetErr = $null
-    try {
-        $leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem((Get-Content $certPath -Raw), (Get-Content $keyPath -Raw))
-        $col = [System.Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
-        [void]$col.Add($leaf)
-        foreach ($m in [regex]::Matches((Get-Content $chainPath -Raw), '-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\r\n]+?)-----END CERTIFICATE-----')) {
-            [void]$col.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($m.Groups[1].Value)))
-        }
-        [System.IO.File]::WriteAllBytes($tmp, $col.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $PfxPassword))
-    } catch {
-        $dotnetErr = $_
-        if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) { throw "PFX export failed (.NET: $($dotnetErr.Exception.Message)). Needs PowerShell 7+ or OpenSSL on PATH." }
-        try {
-            $PfxPassword | & openssl pkcs12 -export -out $tmp -inkey $keyPath -in $certPath -certfile $chainPath -passout stdin
-            if ($LASTEXITCODE -ne 0) { throw "openssl pkcs12 exited $LASTEXITCODE" }
-        } catch {
-            throw "PFX export failed (.NET: $($dotnetErr.Exception.Message); openssl: $($_.Exception.Message))"
-        }
-    }
+    [System.IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String($d.pfx_base64))
     Move-Item $tmp $pfxPath -Force
     Write-Host "wrote $pfxPath"
+    $pwPath = Join-Path $Dir "$Name.pfx-password"
+    if ($d.pfx_password) {
+        $ptmp = "$pwPath.tmp"
+        [System.IO.File]::WriteAllText($ptmp, $d.pfx_password)
+        Move-Item $ptmp $pwPath -Force
+        Write-Host "PFX import password provided once, saved to $pwPath -- keep it safe, the API will not show it again"
+    } elseif (-not (Test-Path $pwPath)) {
+        Write-Host "WARNING: the API already provided this cert's PFX password once and it is not saved here -- ask an admin to reset it (POST /v1/admin/certs/$Name/reset-pfx-password)"
+    }
 }
 
 function Invoke-Renew {
-    if (Invoke-Check) { Write-Host "up to date: $Name"; return }
+    if (Invoke-Check) {
+        Write-Host "up to date: $Name"
+        # Check passed, so pull is a no-op for the PEMs -- but a
+        # missing .pfx still needs fetching.
+        if ($WantPfx) { Invoke-Pull }
+        return
+    }
     Write-Host 'new cert available, pulling...'
     Invoke-Pull
 }
