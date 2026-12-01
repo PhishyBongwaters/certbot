@@ -217,7 +217,16 @@ class CertService:
         domains = self._validate_request(key, name, domains, staging)
         if key_type not in ("ecdsa-p256", "rsa-2048"):
             raise ApiError(422, "invalid_key_type", "key_type must be ecdsa-p256 or rsa-2048")
-        existing = self.conn.execute("SELECT * FROM certs WHERE sans=?", (json.dumps(domains),)).fetchone()
+        # Staging and prod are different CAs, so the same SAN set may
+        # exist once as staging and once as prod, under different
+        # names. The duplicate check is scoped to (sans, staging):
+        # same SANs + same staging is a duplicate; same SANs + the
+        # other staging needs a different name. (Fixed 2026-12-01:
+        # the old sans-only check made a prod cert for the same SAN
+        # set impossible once a staging cert existed.)
+        existing = self.conn.execute(
+            "SELECT * FROM certs WHERE sans=? AND staging=?", (json.dumps(domains), int(staging))
+        ).fetchone()
         if existing:
             cert = row_to_dict(existing)
             if cert["name"] != name:
@@ -226,6 +235,12 @@ class CertService:
         by_name = self._get_cert_or_none(name)
         if by_name and json_list(by_name["sans"]) != domains:
             raise ApiError(409, "name_conflict", "name exists with different SANs; use a new cert name")
+        if by_name and bool(by_name["staging"]) != bool(staging):
+            raise ApiError(
+                409, "name_conflict",
+                f"name {name} already exists as {'staging' if by_name['staging'] else 'prod'}; "
+                "use a different name for the other staging",
+            )
         if by_name and by_name["status"] == "pending_dns":
             iss = self._latest_issuance(by_name["id"])
             if iss:

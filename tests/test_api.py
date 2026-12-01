@@ -411,6 +411,29 @@ def test_duckdns_auto_mode_clears_txt_after_issuance(tmp_path):
         assert svc.dns.cleared[0].txt_name == "_acme-challenge.*.phishy-net.duckdns.org"
 
 
+def test_staging_and_prod_same_sans_coexist(tmp_path):
+    # Staging and prod are different CAs: the same SAN set may exist
+    # once as staging and once as prod, under different names.
+    # Same SANs + same staging under another name is still a 409.
+    app, svc, _ = make_app(tmp_path, allow_prod=True)
+    admin = bootstrap_admin(svc)
+    with TestClient(app) as c:
+        key = make_key(c, admin, domains=["example.org"], names=["staging-cert", "prod-cert", "other"])
+        h = {"Authorization": f"Bearer {key['api_key']}"}
+        r = c.post("/v1/certs", json={"name": "staging-cert", "domains": ["example.org"], "staging": True}, headers=h)
+        assert r.status_code == 202, r.text
+        assert c.post("/v1/certs/staging-cert/finalize", headers=h).status_code == 200
+        r = c.post("/v1/certs", json={"name": "prod-cert", "domains": ["example.org"], "staging": False}, headers=h)
+        assert r.status_code == 202, r.text
+        assert c.post("/v1/certs/prod-cert/finalize", headers=h).status_code == 200
+        # Same SANs, same staging, different name -> 409.
+        r = c.post("/v1/certs", json={"name": "other", "domains": ["example.org"], "staging": True}, headers=h)
+        assert r.status_code == 409, r.text
+        # Same name, other staging -> 409.
+        r = c.post("/v1/certs", json={"name": "staging-cert", "domains": ["example.org"], "staging": False}, headers=h)
+        assert r.status_code == 409, r.text
+
+
 def test_retry_issues_new_challenges(tmp_path):
     app, svc, _ = make_app(tmp_path)
     admin = bootstrap_admin(svc)

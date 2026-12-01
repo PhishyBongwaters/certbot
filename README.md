@@ -34,6 +34,59 @@ but the **key** would be lost with the DB, so the backup
 decision matters more than it did when keys were files. Do not
 put an unencrypted DB backup anywhere shared.
 
+`scripts/backup-db.sh` is the shipped answer: online SQLite
+backup (WAL-consistent, no downtime), AES-256-CBC encrypted
+with a passphrase file (0600, generated on first run -- back
+that file up somewhere safe, without it the backups are
+unreadable), verified by decrypting and running
+`integrity_check` on every run, last 7 kept, on-host only
+(protects against deletion/corruption, NOT disk loss). Daily
+via cron on the host:
+
+```bash
+30 3 * * * /home/phishy/certbot-api/backup-db.sh >> /mnt/hdd/certbot-api/backup/backup.log 2>&1
+```
+
+Restore: decrypt, check, swap in while the service is stopped:
+
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -in certbot-<ts>.db.enc \
+  -out certbot.db -pass file:/home/phishy/certbot-api/.backup-passphrase
+python3 -c "import sqlite3; print(sqlite3.connect('certbot.db').execute('PRAGMA integrity_check').fetchone())"
+# stop the service, replace data/certbot.db (keep 0600), start it
+```
+
+## Clients
+
+`clients/certbot-client.sh` (Linux, needs curl + python3 +
+openssl) and `clients/certbot-client.ps1` (Windows, native
+`Invoke-RestMethod`, no extra deps) do the same four things:
+`check` (is the local bundle current?), `pull` (download the
+current bundle if changed, privkey 0600, atomic replace),
+`renew` (check, pull + reload only if changed), `request`
+(new cert, then pull it). Renewal itself happens on the
+server, 30 days before expiry -- a client's `renew` is just
+check + pull, and it is safe to run daily from cron / Task
+Scheduler. Config by environment or a config file
+(`~/.config/certbot-client/config`, same variable names);
+the API key lives in a 0600 file, never on the command line.
+
+```bash
+export CERTBOT_API=https://1070-d.tail8977ff.ts.net:8443
+export CERT_NAME=phishy-net-prod
+export CERT_DIR=/etc/certbot-client/phishy-net-prod
+export RELOAD_CMD="systemctl reload nginx"
+./certbot-client.sh renew        # daily cron
+./certbot-client.sh request '*.phishy-net.duckdns.org' --prod
+```
+
+The bash client was tested live end-to-end against a local
+staging server (manual DNS, real LE staging): request ->
+TXT -> finalize -> active -> pull, then check current, pull
+304 unchanged, renew up-to-date. The PowerShell client is
+the same flow, syntax-reviewed but not executed (no Windows
+host here) -- test it on a real client before relying on it.
+
 ## Run locally
 
 ```bash
