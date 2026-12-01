@@ -199,8 +199,20 @@ $env:RELOAD_CMD  = 'Restart-Service nginx'
 .\certbot-client.ps1 request '*.example.org' -Prod
 ```
 
-Note: the PowerShell client has not been executed on a Windows
-host yet -- test it on a real client before relying on it.
+The PowerShell client was tested live on a Windows host: check +
+pull of a prod cert through the proxy, thumbprint verified.
+
+### PFX export (Windows only)
+
+`pull -Pfx` and `renew -Pfx` also write `<name>.pfx` next to the
+PEM files, protected by `CERTBOT_PFX_PASSWORD` (set it in the
+environment or the config file; see
+`clients/config.ps1.example`). The password is required when
+`-Pfx` is given -- there is no empty-password default. Export
+needs PowerShell 7+ (.NET 5+) or OpenSSL on PATH; Windows
+PowerShell 5.1 without OpenSSL can't build a PFX from PEM files.
+Import the file with that password wherever the cert is used
+(IIS, the certificate store, another machine).
 
 ## Renewal
 

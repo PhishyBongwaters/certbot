@@ -1,0 +1,16 @@
+# Client config example for certbot-client.ps1 (Windows).
+# Copy to $env:USERPROFILE\.config\certbot-client\config.ps1 and fill in.
+# Or set the same names as environment variables instead.
+# The API key itself goes in the key file, not here.
+
+$env:CERTBOT_API = 'https://certs.phishy-net.duckdns.org:8443'
+$env:CERT_NAME = 'phishy-net-prod'
+# $env:CERT_DIR = 'C:\certs\phishy-net-prod'
+# $env:RELOAD_CMD = 'Restart-Service nginx'
+
+# PFX import password, used only when the client runs with -Pfx.
+# Generate a random value (e.g. 32 characters) and keep it here, not on
+# the command line. One password per client; it protects the .pfx file
+# when it moves between machines, not against anyone on this machine
+# (they already have the API key and the PEM private key).
+# $env:CERTBOT_PFX_PASSWORD = 'change-me-to-something-random'
