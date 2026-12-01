@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import pkcs12
 from fastapi.testclient import TestClient
 
@@ -44,7 +45,7 @@ def test_pfx_first_pull_provides_password_once(tmp_path):
         assert d2["pfx_password"] is None, "password must be provided only once"
         raw2 = base64.b64decode(d2["pfx_base64"])
         k2, cert2, _ = pkcs12.load_key_and_certificates(raw2, d1["pfx_password"].encode())
-        assert cert2.fingerprint() == loaded_cert.fingerprint()
+        assert cert2.fingerprint(hashes.SHA256()) == loaded_cert.fingerprint(hashes.SHA256())
 
 
 def test_pfx_wrong_password_rejected_and_unauthorised_404(tmp_path):
