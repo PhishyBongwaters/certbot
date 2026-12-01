@@ -147,6 +147,7 @@ All endpoints except `GET /v1/health` need
 | `GET /v1/health` | `{"ok": true, ...}` plus cert counts. No auth. |
 | `POST /v1/certs/{name}/check` | `{"thumbprint_sha256": ...}` in, `{"current": true/false, ...}` out. |
 | `GET /v1/certs/{name}` | Pull the bundle. `?thumbprint=` for 304 support. |
+| `GET /v1/certs/{name}/pfx` | Pull the PKCS#12 bundle (base64). Import password included only on the first pull. |
 | `POST /v1/certs` | Request a cert. 202 + challenges, or 200 if it exists. Max 10 SANs. |
 | `POST /v1/certs/{name}/finalize` | Finalize a pending order (manual DNS). No-op if already active. |
 | `POST /v1/certs/{name}/retry` | New challenges for a stuck order. |
@@ -157,6 +158,8 @@ All endpoints except `GET /v1/health` need
 | `POST /v1/admin/keys/{id}/revoke` | Revoke a key (admin). |
 | `POST /v1/admin/certs/{name}/rotate-key` | Stage a new private key; used on next renewal (admin). |
 | `POST /v1/admin/certs/{name}/renew` | Force a renewal now (admin). |
+| `POST /v1/admin/certs/{name}/revoke` | Revoke the cert at Let's Encrypt (admin). |
+| `POST /v1/admin/certs/{name}/reset-pfx-password` | New PFX import password; next PFX pull provides it once (admin). |
 | `GET /v1/admin/audit` | Audit log (admin). |
 
 ## Clients
