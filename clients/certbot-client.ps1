@@ -173,7 +173,7 @@ function Invoke-Request {
 }
 
 switch ($Command) {
-    'check'   { if (-not (Invoke-Check)) { exit 1 } }
+    'check'   { [void](Invoke-Check) }
     'pull'    { Invoke-Pull }
     'renew'   { Invoke-Renew }
     'request' { Invoke-Request }
