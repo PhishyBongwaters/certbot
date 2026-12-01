@@ -50,6 +50,14 @@ $KeyFile  = if ($env:CERTBOT_API_KEY_FILE) { $env:CERTBOT_API_KEY_FILE } else { 
 
 if (-not $Api)  { throw 'CERTBOT_API not set' }
 if (-not $Name) { throw 'CERT_NAME not set' }
+# API keys and cert bundles must not travel over plain HTTP.
+# Local test servers are the only exception, and only with the
+# flag set explicitly.
+if ($Api -like 'http://*') {
+    if ($env:CERTBOT_ALLOW_HTTP -ne '1') {
+        throw 'refusing plain http API URL: use https, or set CERTBOT_ALLOW_HTTP=1 for a local test server'
+    }
+}
 if (-not $Key) {
     if (-not (Test-Path $KeyFile)) { throw "no API key: set CERTBOT_API_KEY or put it in $KeyFile" }
     $Key = (Get-Content $KeyFile -Raw).Trim()

@@ -1,7 +1,7 @@
 # On 1070-d, the data volume lives on /mnt/hdd (root was 93% full).
-# Bind localhost only; expose via `tailscale serve --https=443`
-# to 127.0.0.1:8443, like the watcher. Copy .env.example to .env
-# (0600) and fill it in first.
+# The API container has NO host port mapping: nginx is the only
+# front door, TLS-terminated with the service's own prod cert.
+# Copy .env.example to .env (0600) and fill it in first.
 services:
   certbot-api:
     build: .
@@ -13,5 +13,17 @@ services:
       - DATA_DIR=/data
     volumes:
       - /mnt/hdd/certbot-api/data:/data
+
+  nginx:
+    image: nginx:alpine
+    container_name: certbot-nginx
+    restart: unless-stopped
+    depends_on:
+      - certbot-api
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /mnt/hdd/certbot-api/proxy-certs:/etc/nginx/certs:ro
     ports:
-      - "127.0.0.1:8443:8443"
+      # All interfaces, port from .env (8443 on 1070-d, where the
+      # watcher owns 443; 443 on a plain deployment). No Tailscale.
+      - "${PROXY_BIND_IP:-0.0.0.0}:${PROXY_PORT:-8443}:443"

@@ -28,21 +28,47 @@ Key facts:
 ```bash
 cp .env.example .env        # fill in ACME_EMAIL at minimum; chmod 600 .env
 docker compose up --build -d
-curl http://127.0.0.1:8443/v1/health
+curl https://certs.phishy-net.duckdns.org:8443/v1/health
 ```
 
-Or without Docker:
+Or without Docker (local testing only -- see Reverse proxy):
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m app.main        # listens on 127.0.0.1:8443
 ```
 
-The compose file binds the port to localhost only
-(`127.0.0.1:8443:8443`). Expose it with a reverse proxy or
-`tailscale serve` -- do not bind it to 0.0.0.0 on the host.
 Data lives in `data/` (override with `DATA_DIR`); on a host
 with a cramped root disk, point it at a bigger volume.
+
+## Reverse proxy
+
+nginx is the only front door. The API container has no host
+port mapping, so nothing reaches it except through nginx, over
+TLS. nginx binds all interfaces (`PROXY_BIND_IP`, default
+`0.0.0.0`) on `PROXY_PORT` (8443 on 1070-d, where the watcher
+owns 443; 443 on a plain deployment), serving
+`https://certs.phishy-net.duckdns.org:8443` with the service's
+own prod wildcard cert. There is no Tailscale in this design:
+the hostname is just DNS plus the cert, so the same setup works
+on any network with a public IP and a DNS name. On 1070-d the
+name happens to resolve to the Tailscale IP, because that is how
+the host is reached from outside the LAN -- transport, not a
+dependency.
+
+The proxy's cert comes from the service itself:
+`scripts/proxy-renew.sh` pulls it (cert name `phishy-net-prod`)
+into the proxy-certs volume and reloads nginx when it changes.
+Run it daily from cron; the first run also does the initial
+pull. Before the first deploy, the cert must exist -- request
+it through the API like any other cert, then pull it into the
+proxy-certs directory before starting nginx, or nginx will not
+start.
+
+API keys and cert bundles never travel over plain HTTP. The
+client scripts refuse `http://` API URLs unless
+`CERTBOT_ALLOW_HTTP=1` is set explicitly, for a local test
+server only.
 
 ## First admin key
 
@@ -56,7 +82,7 @@ with a cramped root disk, point it at a bigger volume.
 ## Create a client key
 
 ```bash
-curl -X POST http://127.0.0.1:8443/v1/admin/keys \
+curl -X POST https://certs.phishy-net.duckdns.org:8443/v1/admin/keys \
   -H "Authorization: Bearer <admin-key>" \
   -H 'Content-Type: application/json' -d '{
     "label": "web-01",
@@ -78,7 +104,7 @@ missing cert.
 ## Issue a cert
 
 ```bash
-API=http://127.0.0.1:8443
+API=https://certs.phishy-net.duckdns.org:8443
 KEY=<client-key>
 
 # 1. Request. 202 returns the DNS challenges; 200 means a cert
@@ -154,7 +180,7 @@ changed pull.
 Linux:
 
 ```bash
-export CERTBOT_API=https://certs.example.org
+export CERTBOT_API=https://certs.phishy-net.duckdns.org:8443
 export CERT_NAME=web
 export CERT_DIR=/etc/certbot-client/web
 export RELOAD_CMD="systemctl reload nginx"
@@ -165,7 +191,7 @@ export RELOAD_CMD="systemctl reload nginx"
 Windows:
 
 ```powershell
-$env:CERTBOT_API = 'https://certs.example.org'
+$env:CERTBOT_API = 'https://certs.phishy-net.duckdns.org:8443'
 $env:CERT_NAME   = 'web'
 $env:CERT_DIR    = 'C:\certs\web'
 $env:RELOAD_CMD  = 'Restart-Service nginx'
@@ -249,7 +275,9 @@ to a domain, a DNS provider, or an email.
 | `DOMAIN_ALLOWED_SUFFIXES` | | Comma-separated suffixes for the gate, e.g. `.nbcc.ca`. |
 | `DNS_PROVIDER` | `manual` | `manual` or `duckdns`. |
 | `DUCKDNS_TOKEN` | | DuckDNS token. Authorises every subdomain on that DuckDNS account. |
-| `HOST` / `PORT` | `127.0.0.1` / `8443` | Listen address. Inside Docker this must be `0.0.0.0`; localhost-only is enforced by the compose port mapping. |
+| `HOST` / `PORT` | `127.0.0.1` / `8443` | Listen address inside the container. The API has no host port mapping -- nginx is the front door. |
+| `PROXY_BIND_IP` | `0.0.0.0` | Host IP nginx binds. |
+| `PROXY_PORT` | `8443` | Host port nginx listens on (443 on a plain deployment). |
 | `MAX_PULLS_PER_HOUR` | `60` | Per-key pull rate limit. |
 
 ## Tests

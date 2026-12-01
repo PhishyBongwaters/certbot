@@ -51,6 +51,15 @@ need curl; need python3; need openssl
 
 [ -n "$API" ] || die "CERTBOT_API not set"
 [ -n "$NAME" ] || die "CERT_NAME not set"
+# API keys and cert bundles must not travel over plain HTTP.
+# Local test servers are the only exception, and only with the
+# flag set explicitly.
+case "$API" in
+    http://*)
+        [ "${CERTBOT_ALLOW_HTTP:-}" = "1" ] \
+            || die "refusing plain http API URL: use https, or set CERTBOT_ALLOW_HTTP=1 for a local test server"
+        ;;
+esac
 if [ -z "$KEY" ]; then
     [ -f "$KEY_FILE" ] || die "no API key: set CERTBOT_API_KEY or put it in $KEY_FILE (0600)"
     KEY=$(cat "$KEY_FILE")
