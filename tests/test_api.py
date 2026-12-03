@@ -445,3 +445,31 @@ def test_retry_issues_new_challenges(tmp_path):
         r2 = c.post("/v1/certs/test-cert/retry", headers=h)
         assert r2.status_code == 202
         assert c.post("/v1/certs/test-cert/finalize", headers=h).status_code == 200
+
+
+def test_docs_and_openapi_disabled(tmp_path):
+    app, svc, _ = make_app(tmp_path)
+    with TestClient(app) as c:
+        assert c.get("/docs").status_code == 404
+        assert c.get("/redoc").status_code == 404
+        assert c.get("/openapi.json").status_code == 404
+
+def test_failed_auth_records_x_real_ip(tmp_path):
+    app, svc, _ = make_app(tmp_path)
+    with TestClient(app) as c:
+        r = c.get("/v1/certs", headers={"Authorization": "Bearer nope",
+                                        "X-Real-IP": "10.9.8.7"})
+        assert r.status_code == 401
+    row = svc.conn.execute(
+        "SELECT source_ip FROM audit_log WHERE action='auth_failed'").fetchone()
+    assert row[0] == "10.9.8.7"
+
+def test_failed_auth_rate_limited_without_audit_growth(tmp_path):
+    app, svc, _ = make_app(tmp_path)
+    with TestClient(app) as c:
+        for _ in range(12):
+            r = c.get("/v1/certs", headers={"Authorization": "Bearer nope"})
+        assert r.status_code == 429
+    count = svc.conn.execute(
+        "SELECT COUNT(*) FROM audit_log WHERE action='auth_failed'").fetchone()[0]
+    assert count == 10

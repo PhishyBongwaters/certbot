@@ -105,6 +105,15 @@ class CertService:
 
     # -- auth -------------------------------------------------------
     def authenticate(self, raw_key: str | None, source_ip: str | None) -> dict:
+        if source_ip is not None:
+            since = (_now() - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+            failed = self.conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action='auth_failed' AND source_ip=? AND at>=?",
+                (source_ip, since)).fetchone()[0]
+            if failed >= self.settings.max_failed_auth_per_ip:
+                # Deliberately NO audit row here: writing one is what lets a
+                # spammer grow the log without bound.
+                raise ApiError(429, "rate_limited", "too many failed auth attempts; try again later")
         if not raw_key:
             self._audit("auth_failed", None, None, {"reason": "missing_key"}, source_ip)
             raise ApiError(401, "unauthorized", "missing or invalid API key")
@@ -248,6 +257,12 @@ class CertService:
             iss = self._latest_issuance(by_name["id"])
             if iss:
                 return 202, self._issuance_public(by_name, iss)
+        since = (_now() - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+        recent = self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action='cert_requested' AND api_key_id=? AND at>=?",
+            (key["id"], since)).fetchone()[0]
+        if recent >= self.settings.max_cert_requests_per_hour:
+            raise ApiError(429, "rate_limited", "too many cert requests for this key; try again later")
         cert_id = new_uuid()
         now = utcnow_iso()
         # Key generated ONCE, here, and stored in the DB. It is never

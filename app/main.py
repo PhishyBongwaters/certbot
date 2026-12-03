@@ -41,7 +41,8 @@ def create_app(settings: Settings | None = None, service: CertService | None = N
         yield
         task.cancel()
 
-    app = FastAPI(title="certbot-api", lifespan=lifespan)
+    app = FastAPI(title="certbot-api", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
     app.state.service = service
 
     @app.exception_handler(ApiError)
@@ -55,10 +56,18 @@ def create_app(settings: Settings | None = None, service: CertService | None = N
         raw = None
         if authorization and authorization.lower().startswith("bearer "):
             raw = authorization[7:].strip()
-        ip = request.client.host if request and request.client else None
+        ip = _ip(request)
         return _svc().authenticate(raw, ip)
 
     def _ip(request: Request) -> str | None:
+        # nginx sets X-Real-IP to the real client; request.client.host is
+        # always the Docker gateway (172.22.0.1). Only X-Real-IP is trusted:
+        # nginx overwrites it from $remote_addr, so it cannot be spoofed
+        # through the proxy. X-Forwarded-For is NOT used (client values
+        # survive in it).
+        real = request.headers.get("x-real-ip")
+        if real:
+            return real.strip()
         return request.client.host if request.client else None
 
     @app.get("/v1/health")
