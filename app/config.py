@@ -73,6 +73,10 @@ class Settings:
     port: int = 8443
     # Pull rate limit: max pulls per cert per key per hour.
     max_pulls_per_hour: int = 10
+    # Failed-auth rate limit: max failed auth attempts per IP per 10 min.
+    max_failed_auth_per_ip: int = 10
+    # Cert-request rate limit: max new cert requests per key per hour.
+    max_cert_requests_per_hour: int = 10
 
     def __post_init__(self) -> None:
         if self.db_path is None:
@@ -126,4 +130,6 @@ def load_settings(env_file: str | None = None) -> Settings:
         host=os.environ.get("HOST", "127.0.0.1"),
         port=_int("PORT", 8443),
         max_pulls_per_hour=_int("MAX_PULLS_PER_HOUR", 10),
+        max_failed_auth_per_ip=_int("MAX_FAILED_AUTH_PER_IP", 10),
+        max_cert_requests_per_hour=_int("MAX_CERT_REQUESTS_PER_HOUR", 10),
     )

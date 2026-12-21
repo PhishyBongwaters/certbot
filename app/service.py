@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -51,6 +52,8 @@ from .crypto import (
 from .db import json_list, row_to_dict
 from .dns import Challenge, DnsProvider, validate_domains_for_provider
 from .keys import generate_raw_key, hash_key, key_prefix, new_uuid, utcnow_iso, verify_key
+
+logger = logging.getLogger(__name__)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 DOMAIN_RE = re.compile(
@@ -105,6 +108,15 @@ class CertService:
 
     # -- auth -------------------------------------------------------
     def authenticate(self, raw_key: str | None, source_ip: str | None) -> dict:
+        if source_ip is not None:
+            since = (_now() - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+            failed = self.conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action='auth_failed' AND source_ip=? AND at>=?",
+                (source_ip, since)).fetchone()[0]
+            if failed >= self.settings.max_failed_auth_per_ip:
+                # Deliberately NO audit row here: writing one is what lets a
+                # spammer grow the log without bound.
+                raise ApiError(429, "rate_limited", "too many failed auth attempts; try again later")
         if not raw_key:
             self._audit("auth_failed", None, None, {"reason": "missing_key"}, source_ip)
             raise ApiError(401, "unauthorized", "missing or invalid API key")
@@ -248,6 +260,12 @@ class CertService:
             iss = self._latest_issuance(by_name["id"])
             if iss:
                 return 202, self._issuance_public(by_name, iss)
+        since = (_now() - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+        recent = self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action='cert_requested' AND api_key_id=? AND at>=?",
+            (key["id"], since)).fetchone()[0]
+        if recent >= self.settings.max_cert_requests_per_hour:
+            raise ApiError(429, "rate_limited", "too many cert requests for this key; try again later")
         cert_id = new_uuid()
         now = utcnow_iso()
         # Key generated ONCE, here, and stored in the DB. It is never
@@ -350,6 +368,15 @@ class CertService:
 
     def finalize_cert(self, key: dict, name: str, source_ip: str | None = None) -> tuple[int, dict]:
         cert = self._get_cert_for_key(key, name)
+        return self._finalize(cert, key["id"], source_ip, subscribe_key=key)
+
+    def _finalize(self, cert: dict, api_key_id: str | None,
+                  source_ip: str | None = None,
+                  subscribe_key: dict | None = None) -> tuple[int, dict]:
+        """Finalize the pending issuance for a cert. api_key_id is None
+        for server-side auto-renewal (no API key involved); the audit
+        row records that, and no subscription is created."""
+        name = cert["name"]
         iss = self._latest_issuance(cert["id"])
         if not iss or iss["status"] not in ("pending_dns", "validating"):
             if cert["status"] == "active":
@@ -418,8 +445,11 @@ class CertService:
                 self.dns.clear([Challenge(**c) for c in json.loads(iss["dns_challenges"] or "[]")])
             except Exception:
                 pass
-        self._audit("cert_issued", key["id"], cert["id"], {"name": name, "thumbprint": info["thumbprint_sha256"][:16]}, source_ip)
-        self._ensure_subscription(key, cert["id"])
+        self._audit("cert_issued", api_key_id, cert["id"],
+                    {"name": name, "thumbprint": info["thumbprint_sha256"][:16],
+                     "auto_renewal": api_key_id is None}, source_ip)
+        if subscribe_key is not None:
+            self._ensure_subscription(subscribe_key, cert["id"])
         return 200, self._cert_public(self._get_cert_or_none(name))
 
     def retry_cert(self, key: dict, name: str, source_ip: str | None = None) -> tuple[int, dict]:
@@ -770,18 +800,47 @@ class CertService:
         return self._issuance_public(self._get_cert_or_none(cert["name"]), iss, placed=placed)
 
     def check_renewals(self) -> list[dict]:
-        """Renewer loop body: start renewals for certs past renew_after.
-        Returns the renewals started. Safe to call repeatedly."""
-        started = []
+        """Renewer loop body. In auto-DNS mode this is the whole
+        autorenew: start renewals for certs past renew_after AND
+        finalize them server-side (no API key, no client call), and
+        retry finalize for a renewal left pending by an earlier
+        failure or a restart. In manual mode it only starts the
+        order -- a human still places the TXT and calls finalize.
+        A pending non-renewal issuance (key rotation) is never
+        auto-finalized. One cert failing never blocks the others;
+        the failure is logged and recorded in certs.last_error.
+        Returns one result per renewal started/finalized."""
+        results = []
         rows = self.conn.execute("SELECT * FROM certs WHERE status='active'").fetchall()
         for row in rows:
             cert = row_to_dict(row)
-            renew_after = _parse_dt(cert.get("renew_after"))
-            if renew_after and _now() >= renew_after:
-                result = self.start_renewal(cert)
-                if result:
-                    started.append(result)
-        return started
+            try:
+                latest = self._latest_issuance(cert["id"])
+                if latest and latest["status"] in ("pending_dns", "validating"):
+                    if latest["is_renewal"] and self.dns.name != "manual":
+                        results.append(self._finalize(cert, None)[1])
+                    continue
+                renew_after = _parse_dt(cert.get("renew_after"))
+                if renew_after and _now() >= renew_after:
+                    started = self.start_renewal(cert)
+                    if not started:
+                        continue
+                    if self.dns.name == "manual":
+                        results.append(started)
+                    else:
+                        fresh = self._get_cert_or_none(cert["name"])
+                        results.append(self._finalize(fresh, None)[1])
+            except Exception as exc:
+                logger.exception("auto-renewal failed for cert %s", cert["name"])
+                try:
+                    self.conn.execute(
+                        "UPDATE certs SET last_error=?, updated_at=? WHERE id=?",
+                        (str(exc)[:500], utcnow_iso(), cert["id"]),
+                    )
+                    self.conn.commit()
+                except Exception:
+                    logger.exception("could not record auto-renewal error for %s", cert["name"])
+        return results
 
     def health(self) -> dict:
         active = self.conn.execute("SELECT COUNT(*) FROM certs WHERE status='active'").fetchone()[0]

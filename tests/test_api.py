@@ -356,6 +356,68 @@ def test_failed_renewal_does_not_clobber_live_cert(tmp_path):
         assert after["private_key"] == before["private_key"]
 
 
+def _issue_duckdns_active(client, raw):
+    r = client.post("/v1/certs", json={"name": "test-cert", "domains": ["*.phishy-net.duckdns.org"]},
+                    headers={"Authorization": f"Bearer {raw}"})
+    assert r.status_code == 200 and r.json()["status"] == "active", r.text
+    return r.json()
+
+
+def test_auto_renewal_finalizes_without_any_client_call(tmp_path):
+    """Regression: check_renewals() alone must complete the renewal in
+    auto-DNS mode. It used to only start the order and place the TXT,
+    leaving the cert pending until someone called finalize by hand."""
+    app, svc, acme = make_app(tmp_path, dns_provider="duckdns")
+    admin = bootstrap_admin(svc)
+    with TestClient(app) as c:
+        key = make_key(c, admin, domains=["*.phishy-net.duckdns.org"], names=["test-cert"])
+        h = {"Authorization": f"Bearer {key['api_key']}"}
+        _issue_duckdns_active(c, key["api_key"])
+        before = c.get("/v1/certs/test-cert", headers=h).json()
+        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        svc.conn.execute("UPDATE certs SET renew_after=? WHERE name='test-cert'", (past,))
+        svc.conn.commit()
+        results = svc.check_renewals()  # no finalize call anywhere
+        assert len(results) == 1 and results[0]["status"] == "active"
+        after = c.get("/v1/certs/test-cert", headers=h).json()
+        assert after["thumbprint_sha256"] != before["thumbprint_sha256"]
+        assert after["private_key"] == before["private_key"], "renewal must reuse the same key"
+        status = c.get("/v1/certs/test-cert/status", headers=h).json()
+        assert status["renew_after"] > past and status["last_error"] is None
+        iss = svc.conn.execute(
+            "SELECT status, is_renewal FROM issuances ORDER BY created_at DESC LIMIT 1").fetchone()
+        assert iss["status"] == "issued" and iss["is_renewal"] == 1
+        # Idempotent: not due any more, a second pass does nothing.
+        assert svc.check_renewals() == []
+
+
+def test_auto_renewal_retries_pending_finalize_next_pass(tmp_path):
+    """A renewal whose finalize fails stays pending with the live cert
+    untouched, and the next check_renewals() pass retries finalize
+    instead of skipping it forever."""
+    app, svc, acme = make_app(tmp_path, dns_provider="duckdns")
+    admin = bootstrap_admin(svc)
+    with TestClient(app) as c:
+        key = make_key(c, admin, domains=["*.phishy-net.duckdns.org"], names=["test-cert"])
+        h = {"Authorization": f"Bearer {key['api_key']}"}
+        _issue_duckdns_active(c, key["api_key"])
+        before = c.get("/v1/certs/test-cert", headers=h).json()
+        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        svc.conn.execute("UPDATE certs SET renew_after=? WHERE name='test-cert'", (past,))
+        svc.conn.commit()
+        acme.fail_finalize = True
+        assert svc.check_renewals() == []  # failure contained, not raised
+        mid = c.get("/v1/certs/test-cert", headers=h).json()
+        assert mid["thumbprint_sha256"] == before["thumbprint_sha256"]
+        assert c.get("/v1/certs/test-cert/status", headers=h).json()["last_error"]
+        acme.fail_finalize = False
+        results = svc.check_renewals()  # retries the pending renewal
+        assert len(results) == 1 and results[0]["status"] == "active"
+        after = c.get("/v1/certs/test-cert", headers=h).json()
+        assert after["thumbprint_sha256"] != before["thumbprint_sha256"]
+        assert after["private_key"] == before["private_key"]
+
+
 def test_admin_key_rotation_changes_key_only_on_finalize(tmp_path):
     app, svc, _ = make_app(tmp_path)
     admin = bootstrap_admin(svc)
