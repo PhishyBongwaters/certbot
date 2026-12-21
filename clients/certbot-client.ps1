@@ -104,8 +104,12 @@ function Get-LocalThumbprint {
     if (-not (Test-Path $certPath)) { return '' }
     $pem = (Get-Content $certPath -Raw) -replace '-----BEGIN CERTIFICATE-----', '' -replace '-----END CERTIFICATE-----', '' -replace '\s', ''
     $bytes = [Convert]::FromBase64String($pem)
-    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
-    return $cert.Thumbprint.ToLower()
+    # SHA-256 of the DER cert, matching the server's thumbprint_sha256.
+    # (X509Certificate2.Thumbprint is SHA-1 -- using it made check
+    # always report current: False and renew re-pull every day.)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+    return ([BitConverter]::ToString($hash) -replace '-', '').ToLower()
 }
 
 function Invoke-Check {

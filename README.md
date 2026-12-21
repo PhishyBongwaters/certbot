@@ -225,9 +225,12 @@ A loop runs every 6 hours (and on startup). A cert renews when
 `now >= not_after - RENEW_DAYS_BEFORE` (default 30). Renewal
 is a new ACME order for the same SANs with the **same private
 key**. The cert stays active and pullable while a renewal is
-pending; finalize swaps in only the new certificate. A failed
-renewal leaves the old cert in place and retries at most once
-a day. In manual mode a renewal goes to `pending_dns` until
+pending; finalize swaps in only the new certificate. In auto-DNS
+mode the loop finalizes the renewal itself -- no client call is
+needed -- and retries a pending renewal on later passes. A failed
+renewal leaves the old cert in place, is logged, and is recorded
+in the cert's `last_error`. In manual mode a renewal goes to
+`pending_dns` until
 someone places the new TXT and calls finalize; in DuckDNS auto
 mode the service places it.
 
